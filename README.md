@@ -1,142 +1,207 @@
-# Hand-Gestured Controlled Robotic Arm
+<!-- prettier-ignore -->
+<div align="center">
 
-An ESP32-based robotic arm controlled by hand orientation and finger flexion. A glove-mounted ESP32 reads an MPU6050, a flex sensor, and a mode button, then sends the measurements over ESP-NOW to a second ESP32 that drives the arm.
+# GestureArm
 
-## How It Works
+*An ESP32 hand-gesture controller for a stepper-driven robotic arm.*
 
-The project contains two Arduino sketches:
+![Arduino](https://img.shields.io/badge/Arduino-ESP32-00979d?style=flat-square&logo=arduino&logoColor=white)
+![ESP-NOW](https://img.shields.io/badge/Wireless-ESP--NOW-0f766e?style=flat-square)
+![MPU6050](https://img.shields.io/badge/Sensor-MPU6050-475569?style=flat-square)
+![Servo](https://img.shields.io/badge/Actuator-servo%20%2B%20steppers-7c3aed?style=flat-square)
 
-- **Sender:** Reads glove orientation from the MPU6050 Digital Motion Processor (DMP), samples a flex sensor, and transmits the data wirelessly.
-- **Receiver:** Converts the received gesture data into step and direction signals for the base, shoulder, and elbow motors, plus a PWM angle for the gripper servo.
+[Overview](#overview) • [Features](#features) • [Hardware](#hardware) • [Get started](#get-started) • [Controls](#controls) • [Calibration](#calibration)
 
-The mode button selects whether wrist roll controls the shoulder or the elbow. Wrist pitch controls the base, and the flex sensor controls the gripper.
+</div>
+
+GestureArm is a wireless robotic-arm control project built with two ESP32 boards. A glove-mounted sender reads wrist orientation from an MPU6050, grip input from a flex sensor, and a mode button, then streams gesture data over ESP-NOW to a receiver ESP32 that drives the robotic arm.
+
+The receiver converts pitch, roll, flex, and mode data into step/direction signals for the base, shoulder, and elbow axes, plus PWM control for a servo gripper.
+
+> [!NOTE]
+> The repository is still named `Hand-Gestured-Controlled-Robotic-Arm`, but **GestureArm** is a shorter project name that fits better in a README, demo slide, and GitHub About section.
+
+## Overview
+
+The project is split into two Arduino sketches:
+
+```text
+Glove sender
+  ESP32 + MPU6050 + flex sensor + mode button
+  Reads wrist motion and finger bend
+  Sends compact gesture packets through ESP-NOW
+
+Robotic arm receiver
+  ESP32 + stepper drivers + servo + limit switches
+  Receives gesture packets
+  Moves base, shoulder, elbow, and gripper
+```
+
+The current control model is intentionally direct:
+
+- Wrist pitch controls the base axis.
+- Wrist roll controls either the shoulder or elbow.
+- The mode button selects shoulder mode or elbow mode.
+- The flex sensor opens and closes the gripper.
+
+> [!CAUTION]
+> The receiver moves the gripper and homes the shoulder and elbow during startup. Keep the mechanism clear, verify the limit switches, and be ready to disconnect motor power before uploading, resetting, or testing the receiver.
 
 ## Features
 
-- Low-latency, connectionless communication between two ESP32 boards using ESP-NOW
-- MPU6050 yaw, pitch, and roll acquisition through the DMP
-- Gesture control for three stepper-driven axes
-- Flex-sensor control of a servo-driven gripper
-- Shoulder and elbow homing with limit switches
-- Step limits and motion thresholds to restrict travel
-- Serial output for setup and sensor diagnostics
+- **Wireless glove control** using ESP-NOW between two ESP32 boards.
+- **MPU6050 DMP orientation tracking** for yaw, pitch, and roll.
+- **Flex-sensor gripper control** mapped to a servo angle.
+- **Three stepper-driven axes** for base, shoulder, and elbow movement.
+- **Mode-based axis selection** to control shoulder or elbow with the same wrist roll gesture.
+- **Limit-switch homing** for shoulder and elbow startup alignment.
+- **Step bounds and movement thresholds** to reduce accidental travel.
+- **Serial diagnostics** for sensor readings, ESP-NOW delivery, and receiver state.
 
 ## Hardware
 
-The firmware expects the following components:
+### Required components
 
-- Two ESP32 development boards
-- MPU6050 accelerometer and gyroscope module
-- One flex sensor with a suitable voltage-divider circuit
-- One mode-selection button
-- Three stepper motors with step/direction/enable drivers
-- One servo motor for the gripper
-- Two limit switches for shoulder and elbow homing
-- A robotic arm mechanism and appropriate external motor power supplies
+- 2 ESP32 development boards
+- MPU6050 accelerometer/gyroscope module
+- Flex sensor with a suitable voltage-divider circuit
+- Momentary or toggle mode-selection button
+- 3 stepper motors with step/direction/enable drivers
+- 1 servo motor for the gripper
+- 2 limit switches for shoulder and elbow homing
+- Robotic arm frame, wiring, and suitable external motor power supplies
 
-### Sender Pinout
+> [!IMPORTANT]
+> Do not power motors from the ESP32 board. Use a properly rated external supply for the motor drivers and connect grounds where required by your driver setup.
+
+### Sender pinout
 
 | Component | ESP32 pin |
-|---|---:|
+| --- | ---: |
 | Mode button | GPIO 18 |
 | Flex sensor analog output | GPIO 36 |
-| MPU6050 SDA | Default ESP32 I2C SDA (typically GPIO 21) |
-| MPU6050 SCL | Default ESP32 I2C SCL (typically GPIO 22) |
+| MPU6050 SDA | Default ESP32 I2C SDA, usually GPIO 21 |
+| MPU6050 SCL | Default ESP32 I2C SCL, usually GPIO 22 |
 
-The sender configures the mode button as a plain `INPUT`, so the external circuit must provide a defined high or low level.
+The sender configures the mode button as `INPUT`, so the external circuit must provide a defined high or low level.
 
-### Receiver Pinout
+### Receiver pinout
 
 | Axis/component | Enable | Direction | Step/PWM |
-|---|---:|---:|---:|
+| --- | ---: | ---: | ---: |
 | Base stepper driver | GPIO 21 | GPIO 19 | GPIO 18 |
 | Shoulder stepper driver | GPIO 25 | GPIO 26 | GPIO 27 |
 | Elbow stepper driver | GPIO 5 | GPIO 17 | GPIO 16 |
 | Gripper servo | - | - | GPIO 33 |
 
 | Limit switch | ESP32 pin | Input mode |
-|---|---:|---|
+| --- | ---: | --- |
 | Shoulder | GPIO 12 | `INPUT_PULLUP` |
 | Elbow | GPIO 13 | `INPUT_PULLUP` |
 
-> [!CAUTION]
-> The receiver moves the gripper and homes the shoulder and elbow during startup. Keep the mechanism clear, verify the limit switches, and be ready to disconnect motor power before uploading or resetting the board.
+## Software requirements
 
-## Software Requirements
-
-- Arduino IDE or another environment capable of building Arduino sketches for ESP32
-- ESP32 board support, providing `WiFi.h`, `esp_now.h`, and `Wire.h`
-- I2Cdevlib MPU6050 support, providing:
+- Arduino IDE, Arduino CLI, PlatformIO, or another ESP32-capable Arduino build environment
+- ESP32 board support package
+- `WiFi.h`, `esp_now.h`, and `Wire.h` from ESP32 Arduino support
+- I2Cdevlib MPU6050 support:
   - `I2Cdev.h`
   - `MPU6050_6Axis_MotionApps612.h`
-- ESP32Servo, providing `ESP32Servo.h`
+- ESP32Servo library for `ESP32Servo.h`
 
-The repository includes [`Library_ESP32_Servo.rar`](ESP32Reciever/data/Library_ESP32_Servo.rar). The receiver sketch still requires the ESP32Servo library to be extracted or otherwise installed where the Arduino toolchain can find it.
+The repository includes [`Library_ESP32_Servo.rar`](./ESP32Reciever/data/Library_ESP32_Servo.rar). Extract or install the servo library where your Arduino toolchain can find it.
 
-## Getting Started
+## Get started
 
-1. Install ESP32 board support in your Arduino environment.
-2. Install the I2Cdevlib MPU6050 library and ESP32Servo library.
-3. Wire the sender and receiver hardware according to the pin tables above.
-4. Open [`ESP32Reciever.ino`](ESP32Reciever/ESP32Reciever.ino), select the receiver ESP32 board and port, and upload the sketch.
-5. Determine the receiver ESP32 station MAC address.
-6. Open [`ESP32Sender.ino`](ESP32Sender/ESP32Sender.ino) and replace `broadcastAddress` with that MAC address:
+### 1. Prepare the receiver
 
-   ```cpp
-   uint8_t broadcastAddress[] = {0xD4, 0x8A, 0xFC, 0xC8, 0x00, 0x30};
-   ```
+1. Install ESP32 board support and the required libraries.
+2. Wire the receiver ESP32 to the stepper drivers, gripper servo, and limit switches.
+3. Open [`ESP32Reciever/ESP32Reciever.ino`](./ESP32Reciever/ESP32Reciever.ino).
+4. Select the receiver board and port.
+5. Upload the sketch.
+6. Open Serial Monitor at `115200` baud and note the ESP32 station MAC address.
 
-7. Select the sender ESP32 board and port, then upload the sender sketch.
-8. Open each board's Serial Monitor at `115200` baud to check MPU6050 initialization, ESP-NOW delivery, and received sensor values.
+> [!TIP]
+> The folder name is `ESP32Reciever` in the repository. The spelling is kept in paths so links and commands match the actual project structure.
+
+### 2. Prepare the sender
+
+1. Wire the sender ESP32 to the MPU6050, flex sensor, and mode button.
+2. Open [`ESP32Sender/ESP32Sender.ino`](./ESP32Sender/ESP32Sender.ino).
+3. Replace `broadcastAddress` with the receiver ESP32 MAC address:
+
+```cpp
+uint8_t broadcastAddress[] = {0xD4, 0x8A, 0xFC, 0xC8, 0x00, 0x30};
+```
+
+4. Select the sender board and port.
+5. Upload the sketch.
+6. Open Serial Monitor at `115200` baud and confirm MPU6050 initialization and ESP-NOW delivery.
+
+### 3. Test incrementally
+
+1. Run the sender alone and confirm pitch, roll, flex, and mode values change as expected.
+2. Power the receiver logic without motor power and confirm ESP-NOW packets arrive.
+3. Test the gripper servo range.
+4. Test homing with limit switches installed and reachable.
+5. Enable motor power and test each axis at low speed or low current first.
 
 ## Controls
 
 | Input | Result |
-|---|---|
-| Wrist pitch above or below the motion threshold | Rotates the base |
-| Wrist roll with the mode input high | Moves the shoulder |
-| Wrist roll with the mode input low | Moves the elbow |
-| Flex sensor movement | Opens or closes the gripper |
+| --- | --- |
+| Wrist pitch above or below the movement threshold | Rotates the base |
+| Wrist roll with mode set to shoulder | Moves the shoulder |
+| Wrist roll with mode set to elbow | Moves the elbow |
+| Flex sensor bend | Opens or closes the gripper |
 
-Pitch and roll values must pass the receiver's `0.7` movement threshold before a stepper moves. The receiver maps flex readings from `250..700` to gripper angles from `70..0` degrees and constrains values outside that range.
+The receiver uses a `0.7` pitch/roll threshold before commanding stepper movement. Flex readings are mapped from `250..700` to gripper angles from `70..0` degrees and constrained to the configured servo range.
 
 ## Calibration
 
-The checked-in values are specific to the hardware used during development. Review these constants before operating a different build:
+The checked-in constants are specific to the original hardware build. Review these before operating a different arm:
 
-- MPU6050 accelerometer and gyroscope offsets in `ESP32Sender.ino`
-- `ROLL_OFFSET` and the pitch/roll motion thresholds
-- Flex-sensor range (`250..700`) and gripper angle range (`0..70`)
-- `BASE_MAX_STEP`, `SHOULDER_MAX_STEP`, and `ELBOW_MAX_STEP`
-- Motor direction levels and homing-switch polarity
+| Area | Values to review |
+| --- | --- |
+| MPU6050 | Gyro and accelerometer offsets in `ESP32Sender.ino` |
+| Wrist gestures | `ROLL_OFFSET`, pitch threshold, and roll threshold |
+| Gripper | Flex range `250..700`, `MIN_GRIP_ANGLE`, `MAX_GRIP_ANGLE` |
+| Motion limits | `BASE_MAX_STEP`, `SHOULDER_MAX_STEP`, `ELBOW_MAX_STEP` |
+| Homing | Limit-switch polarity and startup travel direction |
+| Motors | Direction levels, speed, current limit, and mechanical range |
 
-Both sketches define the transmitted `Data` structure. Keep its field order and field types compatible when changing the wireless protocol.
+Both sketches define the transmitted `Data` structure. Keep the field order and field types compatible when changing the wireless protocol.
 
-## Project Structure
+## Project structure
 
 ```text
 .
-|-- ESP32Sender/
-|   `-- ESP32Sender.ino          # Glove sensors and ESP-NOW transmitter
-|-- ESP32Reciever/
-|   |-- ESP32Reciever.ino        # Arm control and ESP-NOW receiver
-|   `-- data/
-|       `-- Library_ESP32_Servo.rar
-|-- LICENSE
-`-- README.md
+├── ESP32Sender/
+│   └── ESP32Sender.ino          # Glove sensors and ESP-NOW transmitter
+├── ESP32Reciever/
+│   ├── ESP32Reciever.ino        # Arm control and ESP-NOW receiver
+│   └── data/
+│       └── Library_ESP32_Servo.rar
+└── README.md
 ```
-
-The `ESP32Reciever` directory name is intentionally shown with its existing spelling so paths match the repository.
 
 ## Verification
 
-This repository does not include automated tests. Verify a build incrementally:
+This project does not include automated tests. Use serial output and staged hardware checks instead:
 
-1. Confirm the sender reports a successful MPU6050 connection and DMP initialization.
-2. Confirm sender messages report `Delivery Success`.
-3. Confirm the receiver prints changing pitch, roll, flex, and mode values.
-4. Test homing and each axis at low motor power before operating the complete arm.
+- Sender reports successful MPU6050 connection and DMP initialization.
+- Sender prints `Delivery Success` after ESP-NOW sends.
+- Receiver prints changing pitch, roll, flex, and mode values.
+- Shoulder and elbow homing stop when their limit switches are triggered.
+- Base, shoulder, elbow, and gripper move in the expected direction and stay within safe travel limits.
 
-## License
+## Troubleshooting
 
-This project is distributed under a custom non-commercial license that requires attribution. See [`LICENSE`](LICENSE) for the complete terms.
+| Issue | Check |
+| --- | --- |
+| Sender prints delivery failures | Confirm the receiver MAC address, both boards are powered, and both sketches use ESP-NOW in station mode. |
+| MPU6050 fails to initialize | Check I2C wiring, power, ground, library installation, and sensor address. |
+| Gripper moves backward | Swap the mapped angle range or adjust `MIN_GRIP_ANGLE` and `MAX_GRIP_ANGLE`. |
+| Axis moves the wrong way | Reverse the direction level for that motor driver or adjust wiring. |
+| Homing does not stop | Verify limit-switch wiring, `INPUT_PULLUP` behavior, and switch placement before enabling motor power. |
